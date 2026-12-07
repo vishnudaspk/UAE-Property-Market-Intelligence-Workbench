@@ -3,6 +3,10 @@
 import pandas as pd
 import pytest
 
+from royal_haven_intel.config import (
+    get_procedure_mapping_status,
+    procedure_mapping_is_approved,
+)
 from royal_haven_intel.transform.units import (
     SQM_TO_SQFT,
     evaluate_area_and_price_vectorised,
@@ -32,6 +36,7 @@ def test_vectorised_price_per_sqft_all_reason_codes() -> None:
         procedure_area_sqm=pd.Series([100.0, 110.5, 80.0, 20.0, float("nan")]),
         actual_area_sqm=pd.Series([100.0, 110.5, 80.0, 180.0, 68.25]),
         extreme_ratio_threshold=5.0,
+        procedure_mapping_approved=True,
     )
 
     # Row 0: eligible single-property sale with equal areas
@@ -57,3 +62,23 @@ def test_vectorised_price_per_sqft_all_reason_codes() -> None:
     assert df.loc[4, "area_agreement_flag"] == "missing"
     assert pd.isna(df.loc[4, "price_per_sqft"])
     assert df.loc[4, "price_per_sqft_reason"] == "missing_area"
+
+
+def test_unapproved_procedure_mapping_blocks_monetary_metrics(tmp_path) -> None:
+    config_path = tmp_path / "procedure_mapping.yaml"
+    config_path.write_text("status: UNVERIFIED\n", encoding="utf-8")
+    assert get_procedure_mapping_status(config_path) == "UNVERIFIED"
+    assert not procedure_mapping_is_approved(config_path)
+
+    blocked = evaluate_area_and_price_vectorised(
+        transaction_value_aed=pd.Series([1_000_000.0]),
+        transaction_class=pd.Series(["sale"]),
+        event_property_count=pd.Series([1]),
+        procedure_area_sqm=pd.Series([100.0]),
+        actual_area_sqm=pd.Series([100.0]),
+    )
+    assert pd.isna(blocked.loc[0, "price_per_sqft"])
+    assert blocked.loc[0, "price_per_sqft_reason"] == "procedure_mapping_unapproved"
+
+    config_path.write_text("status: APPROVED\n", encoding="utf-8")
+    assert procedure_mapping_is_approved(config_path)

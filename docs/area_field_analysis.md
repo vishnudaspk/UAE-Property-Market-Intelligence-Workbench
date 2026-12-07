@@ -1,6 +1,6 @@
-# Area Field Analysis — `PROCEDURE_AREA` vs `ACTUAL_AREA` (Milestone 1.2)
+# Area Field Analysis — `PROCEDURE_AREA` vs `ACTUAL_AREA` (Milestone 1.3)
 
-> **Scope:** Descriptive evidence from the 6-month DLD Transactions CSV (`n = 102,738` rows, `2026-06-08` to `2026-12-07`). No field-selection decision is made here; `price_per_sqft` is only computed when both fields are positive and equal.
+> **Scope:** Descriptive evidence from the 6-month DLD Transactions CSV (`n = 102,738` rows, `2026-06-08` to `2026-12-07`). No field-selection decision is made here; monetary metrics remain blocked while the procedure mapping is not explicitly approved.
 
 ## 1. Overall Agreement Summary
 - **Equal** (`|PROCEDURE_AREA - ACTUAL_AREA| <= 1e-6`): **99,116** rows (`96.47%`)
@@ -62,4 +62,4 @@ Among single-property `Sales` with a populated `PROJECT_EN` and an area mismatch
 
 ## 5. What the Data Suggests vs What Remains Unverified
 - **What the data suggests:** In many mismatches—especially `Gifts` (`Grant`) and fractional transfers—`PROCEDURE_AREA` appears to reflect the transacted/granted fractional share (e.g., `50%` or `10%` of the property) while `ACTUAL_AREA` reflects the full underlying property area, which would explain why `TRANS_VALUE / PROCEDURE_AREA` is more consistent with project-month peers in `73.5%` of tested groups. Conversely, in ~`23.5%` of mismatches `PROCEDURE_AREA > ACTUAL_AREA` (up to `39x`), which is not explained by fractional ownership alone.
-- **What remains unverified:** Official DLD definitions of `PROCEDURE_AREA` vs `ACTUAL_AREA` (e.g., net vs gross, BUA vs plot, transacted share vs unit area) have not been confirmed from DLD documentation. Until verified, `price_per_sqft` is computed **only** when `PROCEDURE_AREA` and `ACTUAL_AREA` agree (`equal`).
+- **What remains unverified:** Official DLD definitions of `PROCEDURE_AREA` vs `ACTUAL_AREA` (e.g., net vs gross, BUA vs plot, transacted share vs unit area) have not been confirmed from DLD documentation. Once the procedure mapping is explicitly approved, `price_per_sqft` can be computed only when `PROCEDURE_AREA` and `ACTUAL_AREA` agree (`equal`).

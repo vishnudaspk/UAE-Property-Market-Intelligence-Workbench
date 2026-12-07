@@ -19,3 +19,13 @@ def test_source_registry_blocks_pending_and_unregistered() -> None:
 
     with pytest.raises(SourcePermissionError):
         registry.require_active("non_existent_source")
+
+    privacy_blocked = SourceRegistry(
+        {
+            "synthetic_test_fixture": active.model_copy(
+                update={"personal_data_allowed": True}
+            )
+        }
+    )
+    with pytest.raises(SourcePermissionError, match="personal_data_allowed=true"):
+        privacy_blocked.require_active("synthetic_test_fixture")

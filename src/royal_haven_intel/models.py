@@ -80,4 +80,5 @@ class ImportSummary(BaseModel):
     rejected_samples: list[RejectedRow]
     extreme_area_ratio_count: int = 0
     event_inconsistent_count: int = 0
+    linked_cross_group_events_count: int = 0
     parquet_path: str | None = None

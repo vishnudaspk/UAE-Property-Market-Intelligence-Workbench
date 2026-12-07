@@ -13,13 +13,12 @@ datetime_formats:
   - "%d/%m/%Y %H:%M:%S"
   - "%d/%m/%Y"
 
-# Candidate event key columns (UNVALIDATED).
+# Event identity excludes instance date; date disagreements are reviewed within an event.
 # DLD supplies no stable property-line ID in these 22 columns; row identity is (row_fingerprint, occurrence_index).
 event_key_columns:
   - "source_transaction_id"
   - "transaction_type_raw"
   - "procedure_type_raw"
-  - "transaction_datetime_raw"
 
 # Flag rows where max(procedure_area_sqm, actual_area_sqm) / min(...) exceeds this ratio.
 extreme_area_ratio_threshold: 5.0

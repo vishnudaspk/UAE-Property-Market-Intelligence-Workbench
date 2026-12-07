@@ -22,6 +22,7 @@ def evaluate_area_and_price_vectorised(
     procedure_area_sqm: pd.Series,
     actual_area_sqm: pd.Series,
     extreme_ratio_threshold: float = 5.0,
+    procedure_mapping_approved: bool = False,
 ) -> pd.DataFrame:
     """Evaluate area agreement, extreme ratios, and price_per_sqft vectorised.
 
@@ -29,6 +30,7 @@ def evaluate_area_and_price_vectorised(
       1. transaction_class == "sale"
       2. event_property_count == 1
       3. procedure_area_sqm and actual_area_sqm are both positive and equal (within 1e-6).
+      4. procedure_mapping.yaml has an explicit APPROVED status.
     """
     proc_pos = procedure_area_sqm.notna() & (procedure_area_sqm > 0)
     act_pos = actual_area_sqm.notna() & (actual_area_sqm > 0)
@@ -54,7 +56,7 @@ def evaluate_area_and_price_vectorised(
 
     is_sale = transaction_class == "sale"
     is_single = event_property_count == 1
-    eligible = is_sale & is_single & equal_mask
+    eligible = is_sale & is_single & equal_mask & procedure_mapping_approved
 
     price_per_sqft = pd.Series(np.nan, index=transaction_value_aed.index, dtype="float64")
     price_per_sqft.loc[eligible] = transaction_value_aed.loc[eligible] / (
@@ -62,10 +64,13 @@ def evaluate_area_and_price_vectorised(
     )
 
     reason = pd.Series(None, index=transaction_value_aed.index, dtype="object")
+    reason.loc[~is_sale] = "not_a_sale"
+    reason.loc[~is_single] = "multi_property_event"
     reason.loc[differ_mask] = "area_fields_differ"
     reason.loc[~both_pos] = "missing_area"
-    reason.loc[~is_single] = "multi_property_event"
-    reason.loc[~is_sale] = "not_a_sale"
+    if not procedure_mapping_approved:
+        otherwise_eligible = is_sale & is_single & equal_mask
+        reason.loc[otherwise_eligible] = "procedure_mapping_unapproved"
 
     return pd.DataFrame(
         {

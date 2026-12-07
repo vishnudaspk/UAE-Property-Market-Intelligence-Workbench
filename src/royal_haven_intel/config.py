@@ -46,6 +46,10 @@ class Settings(BaseModel):
     def dld_column_map_path(self) -> Path:
         return self.config_dir / "dld_column_map.yaml"
 
+    @property
+    def procedure_mapping_config_path(self) -> Path:
+        return self.config_dir / "procedure_mapping.yaml"
+
 
 class DLDColumnMapConfig(BaseModel):
     """YAML-driven column mapping and parsing rules for DLD CSV exports."""
@@ -102,3 +106,15 @@ def load_dld_column_map(path: Path) -> DLDColumnMapConfig:
     """Load and validate the DLD column mapping configuration."""
     raw = load_yaml_file(path)
     return DLDColumnMapConfig.model_validate(raw)
+
+
+def get_procedure_mapping_status(path: Path) -> str:
+    """Return the configured procedure-mapping status, or MISSING when absent."""
+    raw = load_yaml_file(path)
+    status = raw.get("status")
+    return status.strip() if isinstance(status, str) else "MISSING"
+
+
+def procedure_mapping_is_approved(path: Path) -> bool:
+    """Return whether procedure classifications have an explicit APPROVED status."""
+    return get_procedure_mapping_status(path) == "APPROVED"

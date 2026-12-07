@@ -6,7 +6,7 @@ import hashlib
 import json
 import logging
 from collections import Counter
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from uuid import uuid4
 
@@ -116,13 +116,13 @@ def _parse_datetime_series(series: pd.Series, formats: list[str]) -> pd.Series:
 
 
 def _compute_fingerprints_vectorised(df: pd.DataFrame, cols: list[str]) -> list[str]:
-    """Compute SHA-256 row_fingerprint over sorted non-PII trimmed column values."""
-    sorted_cols = sorted(cols)
-    columns_lists = [df[c].tolist() for c in sorted_cols]
-    sep = "\x1f"
+    """Hash trimmed source-field values in canonical field order."""
+    columns_lists = [df[c].tolist() for c in cols]
     sha256 = hashlib.sha256
     return [
-        sha256(sep.join(row_vals).encode("utf-8")).hexdigest()
+        sha256(
+            json.dumps(row_vals, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
         for row_vals in zip(*columns_lists, strict=True)
     ]
 
@@ -146,6 +146,89 @@ def _opt_num_col(df: pd.DataFrame, mapped: dict[str, str], canonical: str) -> pd
     return nums.where(nums > 0, np.nan)
 
 
+def prepare_overlap_check_rows(
+    csv_path: Path,
+    column_map: DLDColumnMapConfig,
+) -> tuple[pd.DataFrame, date | None, date | None]:
+    """Prepare accepted row identities for a read-only overlap preview."""
+    if not csv_path.exists():
+        raise FileNotFoundError(f"CSV file not found: {csv_path}")
+
+    df = pd.read_csv(
+        csv_path,
+        encoding=column_map.encoding,
+        sep=column_map.delimiter,
+        dtype=str,
+        keep_default_na=False,
+    )
+    headers = [str(c) for c in df.columns.tolist()]
+    pii_headers = _find_pii_headers(headers, column_map.pii_column_patterns)
+    safe_headers = [header for header in headers if header not in set(pii_headers)]
+    mapped, _ = _resolve_column_mapping(safe_headers, column_map)
+    missing_required = [field for field in REQUIRED_CANONICAL_FIELDS if field not in mapped]
+    if missing_required:
+        raise ValueError(
+            f"Missing required mapped columns in {csv_path.name}: {missing_required}. "
+            f"Detected headers: {headers}"
+        )
+
+    df = df.drop(columns=pii_headers, errors="ignore")
+    for column in safe_headers:
+        df[column] = df[column].str.strip()
+
+    datetime_values = _parse_datetime_series(
+        df[mapped["transaction_datetime"]],
+        column_map.datetime_formats,
+    )
+    value_raw = df[mapped["transaction_value_aed"]].str.replace(",", "", regex=False)
+    value_aed = pd.to_numeric(value_raw, errors="coerce")
+    valid_mask = (
+        df[mapped["source_transaction_id"]].ne("")
+        & datetime_values.notna()
+        & df[mapped["transaction_type_raw"]].ne("")
+        & df[mapped["area_name"]].ne("")
+        & df[mapped["property_type_raw"]].ne("")
+        & value_aed.gt(0)
+    )
+    valid_df = df.loc[valid_mask].copy()
+    valid_datetime = datetime_values.loc[valid_mask]
+    valid_values = value_aed.loc[valid_mask]
+    fingerprint_columns = [
+        mapped[canonical] for canonical in column_map.columns if canonical in mapped
+    ]
+    fingerprints = _compute_fingerprints_vectorised(valid_df, fingerprint_columns)
+    valid_df["__row_fingerprint"] = fingerprints
+    valid_df["__occurrence_index"] = (
+        valid_df.groupby("__row_fingerprint", sort=False).cumcount() + 1
+    )
+
+    procedure = _opt_col(valid_df, mapped, "procedure_type_raw").fillna("")
+    overlap_rows = pd.DataFrame(
+        {
+            "row_fingerprint": valid_df["__row_fingerprint"].to_numpy(),
+            "occurrence_index": valid_df["__occurrence_index"].to_numpy(dtype=np.int64),
+            "transaction_date": valid_datetime.dt.date.to_numpy(),
+            "source_transaction_id": valid_df[mapped["source_transaction_id"]].to_numpy(),
+            "transaction_type_raw": valid_df[mapped["transaction_type_raw"]].to_numpy(),
+            "procedure_type_raw": procedure.to_numpy(),
+            "area_name": valid_df[mapped["area_name"]].to_numpy(),
+            "property_type_raw": valid_df[mapped["property_type_raw"]].to_numpy(),
+            "project_name": _opt_col(valid_df, mapped, "project_name").fillna("").to_numpy(),
+            "rooms_raw": _opt_col(valid_df, mapped, "rooms_raw").fillna("").to_numpy(),
+            "transaction_value_aed": valid_values.to_numpy(dtype=np.float64),
+            "procedure_area_sqm": _opt_num_col(valid_df, mapped, "procedure_area_sqm").to_numpy(
+                dtype=np.float64
+            ),
+            "actual_area_sqm": _opt_num_col(valid_df, mapped, "actual_area_sqm").to_numpy(
+                dtype=np.float64
+            ),
+        }
+    )
+    if valid_datetime.empty:
+        return overlap_rows, None, None
+    return overlap_rows, valid_datetime.dt.date.min(), valid_datetime.dt.date.max()
+
+
 def import_dld_csv(
     csv_path: Path,
     source_id: str,
@@ -155,6 +238,7 @@ def import_dld_csv(
     raw_dir: Path,
     is_synthetic: bool = False,
     archive_date_override: datetime | None = None,
+    procedure_mapping_approved: bool = False,
 ) -> ImportSummary:
     """Import a manually downloaded DLD CSV file using vectorised pandas + DuckDB."""
     registry.require_active(source_id)
@@ -305,7 +389,10 @@ def import_dld_csv(
             rejected_samples=rejected_samples,
         )
 
-    fingerprints = _compute_fingerprints_vectorised(valid_df, safe_headers)
+    fingerprint_columns = [
+        mapped[canonical] for canonical in column_map.columns if canonical in mapped
+    ]
+    fingerprints = _compute_fingerprints_vectorised(valid_df, fingerprint_columns)
     valid_df["__row_fingerprint"] = fingerprints
     valid_df["__occurrence_index"] = (
         valid_df.groupby("__row_fingerprint", sort=False).cumcount() + 1
@@ -326,8 +413,6 @@ def import_dld_csv(
         + valid_df[mapped["transaction_type_raw"]]
         + "|"
         + proc_type_s
-        + "|"
-        + valid_df[mapped["transaction_datetime"]]
     )
     event_prop_counts = event_key_series.groupby(event_key_series, sort=False).transform("size")
 
@@ -341,6 +426,7 @@ def import_dld_csv(
         procedure_area_sqm=proc_area_s,
         actual_area_sqm=act_area_s,
         extreme_ratio_threshold=column_map.extreme_area_ratio_threshold,
+        procedure_mapping_approved=procedure_mapping_approved,
     )
 
     if unmapped_headers:
@@ -349,13 +435,7 @@ def import_dld_csv(
     else:
         raw_extra_col = ["{}"] * len(valid_df)
 
-    # Check event_inconsistent across rows sharing source_transaction_id
     tx_id_valid = valid_df[mapped["source_transaction_id"]]
-    inconsistent_mask = (
-        valid_df[mapped["transaction_type_raw"]].groupby(tx_id_valid).transform("nunique") > 1
-    ) | (proc_type_s.groupby(tx_id_valid).transform("nunique") > 1) | (
-        valid_df[mapped["transaction_datetime"]].groupby(tx_id_valid).transform("nunique") > 1
-    )
 
     props_df = pd.DataFrame(
         {
@@ -396,6 +476,7 @@ def import_dld_csv(
             "project_name": _opt_col(valid_df, mapped, "project_name").to_numpy(),
             "raw_extra": raw_extra_col,
             "source_file_hash": file_hash,
+            "source_file_name": csv_path.name,
             "source_row_number": valid_df["__source_row_number"].to_numpy(dtype=np.int64),
             "source_id": source_id,
             "import_run_id": run_id,
@@ -432,6 +513,7 @@ def import_dld_csv(
         "project_name",
         "raw_extra",
         "source_file_hash",
+        "source_file_name",
         "source_id",
         "import_run_id",
     ]
@@ -465,7 +547,7 @@ def import_dld_csv(
     batch_stats = storage.write_import_batch(
         run=run,
         props_df=props_df,
-        inconsistent_mask=inconsistent_mask.to_numpy(dtype=bool),
+        procedure_mapping_approved=procedure_mapping_approved,
     )
     run.new_property_records = batch_stats["new_property_records"]
     run.new_events = batch_stats["new_events"]
@@ -481,6 +563,7 @@ def import_dld_csv(
         rejection_reasons=dict(rejection_counts),
         rejected_samples=rejected_samples,
         extreme_area_ratio_count=int(area_eval_df["review_flag"].notna().sum()),
-        event_inconsistent_count=int(inconsistent_mask.sum()),
+        event_inconsistent_count=batch_stats["event_inconsistent_count"],
+        linked_cross_group_events_count=batch_stats["linked_cross_group_events_count"],
         parquet_path=batch_stats["parquet_path"],
     )

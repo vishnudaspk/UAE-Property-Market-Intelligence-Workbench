@@ -17,17 +17,8 @@ build/
 .env.*
 !.env.example
 
-# Data directories (never commit raw, staging, warehouse, or sample exports)
-data/samples/*
-!data/samples/.gitkeep
-data/raw/*
-!data/raw/.gitkeep
-data/staging/*
-!data/staging/.gitkeep
-data/warehouse/*
-!data/warehouse/.gitkeep
-data/reports/*
-!data/reports/.gitkeep
+# Data directories (never commit local datasets, samples, or warehouse outputs)
+data/
 
 # OS
 .DS_Store

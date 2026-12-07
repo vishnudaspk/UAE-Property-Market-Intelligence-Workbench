@@ -59,8 +59,152 @@ class WarehouseStorage:
     def _connect(self) -> duckdb.DuckDBPyConnection:
         return duckdb.connect(str(self.db_path))
 
+    @staticmethod
+    def preview_overlap(
+        db_path: Path,
+        source_id: str,
+        incoming_rows: pd.DataFrame,
+        coverage_start: date | None,
+        coverage_end: date | None,
+    ) -> dict[str, int]:
+        """Compare incoming row identities with the warehouse without persistent writes."""
+        if not db_path.exists():
+            raise FileNotFoundError(f"Warehouse database not found: {db_path}")
+
+        if incoming_rows.empty or coverage_start is None or coverage_end is None:
+            return {
+                "rows_already_present": 0,
+                "new_rows": 0,
+                "possible_revisions": 0,
+                "coverage_diff_absent": 0,
+                "coverage_diff_new": 0,
+            }
+
+        with duckdb.connect(str(db_path), read_only=True) as conn:
+            conn.register("incoming_overlap_rows", incoming_rows)
+            present_row = conn.execute(
+                """
+                SELECT COUNT(*)
+                FROM incoming_overlap_rows incoming
+                INNER JOIN transaction_properties existing
+                  ON existing.source_id = ?
+                 AND existing.row_fingerprint = incoming.row_fingerprint
+                 AND existing.occurrence_index = incoming.occurrence_index
+                """,
+                [source_id],
+            ).fetchone()
+            new_row = conn.execute(
+                """
+                SELECT COUNT(*)
+                FROM incoming_overlap_rows incoming
+                LEFT JOIN transaction_properties existing
+                  ON existing.source_id = ?
+                 AND existing.row_fingerprint = incoming.row_fingerprint
+                 AND existing.occurrence_index = incoming.occurrence_index
+                WHERE existing.row_fingerprint IS NULL
+                """,
+                [source_id],
+            ).fetchone()
+            prior_row = conn.execute(
+                """
+                SELECT COUNT(*)
+                FROM transaction_properties
+                WHERE source_id = ? AND transaction_date BETWEEN ? AND ?
+                """,
+                [source_id, coverage_start, coverage_end],
+            ).fetchone()
+            has_prior_overlap = bool(prior_row and int(prior_row[0]) > 0)
+
+            possible_revision_row = conn.execute(
+                """
+                SELECT COUNT(DISTINCT
+                    incoming.row_fingerprint || ':' || incoming.occurrence_index::VARCHAR
+                )
+                FROM incoming_overlap_rows incoming
+                INNER JOIN transaction_properties existing
+                  ON existing.source_id = ?
+                 AND existing.source_transaction_id = incoming.source_transaction_id
+                 AND existing.transaction_type_raw = incoming.transaction_type_raw
+                 AND COALESCE(existing.procedure_type_raw, '') =
+                     COALESCE(incoming.procedure_type_raw, '')
+                 AND existing.area_name = incoming.area_name
+                 AND existing.property_type_raw = incoming.property_type_raw
+                 AND COALESCE(existing.project_name, '') = incoming.project_name
+                 AND COALESCE(existing.rooms_raw, '') = incoming.rooms_raw
+                WHERE existing.row_fingerprint != incoming.row_fingerprint
+                  AND (
+                    existing.transaction_value_aed != incoming.transaction_value_aed
+                    OR COALESCE(existing.procedure_area_sqm, -1) !=
+                       COALESCE(incoming.procedure_area_sqm, -1)
+                    OR COALESCE(existing.actual_area_sqm, -1) !=
+                       COALESCE(incoming.actual_area_sqm, -1)
+                  )
+                  AND NOT EXISTS (
+                    SELECT 1
+                    FROM transaction_properties present
+                    WHERE present.source_id = ?
+                      AND present.row_fingerprint = incoming.row_fingerprint
+                      AND present.occurrence_index = incoming.occurrence_index
+                  )
+                """,
+                [source_id, source_id],
+            ).fetchone()
+            absent_row = conn.execute(
+                """
+                SELECT COUNT(*)
+                FROM transaction_properties existing
+                LEFT JOIN incoming_overlap_rows incoming
+                  ON existing.row_fingerprint = incoming.row_fingerprint
+                 AND existing.occurrence_index = incoming.occurrence_index
+                WHERE existing.source_id = ?
+                  AND existing.transaction_date BETWEEN ? AND ?
+                  AND incoming.row_fingerprint IS NULL
+                """,
+                [source_id, coverage_start, coverage_end],
+            ).fetchone()
+
+        return {
+            "rows_already_present": int(present_row[0]) if present_row else 0,
+            "new_rows": int(new_row[0]) if new_row else 0,
+            "possible_revisions": int(possible_revision_row[0]) if possible_revision_row else 0,
+            "coverage_diff_absent": (
+                int(absent_row[0]) if has_prior_overlap and absent_row else 0
+            ),
+            "coverage_diff_new": int(new_row[0]) if has_prior_overlap and new_row else 0,
+        }
+
     def _init_schema(self) -> None:
         with self._connect() as conn:
+            existing_review_table = conn.execute(
+                """
+                SELECT table_name
+                FROM information_schema.tables
+                WHERE table_schema = 'main' AND table_name = 'review_event_inconsistent'
+                """
+            ).fetchone()
+            if existing_review_table is not None:
+                review_columns = {
+                    row[0]
+                    for row in conn.execute(
+                        "SELECT column_name FROM information_schema.columns "
+                        "WHERE table_name = 'review_event_inconsistent'"
+                    ).fetchall()
+                }
+                if "inconsistency_type" not in review_columns:
+                    legacy_table = conn.execute(
+                        """
+                        SELECT table_name
+                        FROM information_schema.tables
+                        WHERE table_schema = 'main'
+                          AND table_name = 'review_event_inconsistent_legacy'
+                        """
+                    ).fetchone()
+                    if legacy_table is None:
+                        conn.execute(
+                            "ALTER TABLE review_event_inconsistent "
+                            "RENAME TO review_event_inconsistent_legacy"
+                        )
+
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS import_runs (
@@ -124,6 +268,7 @@ class WarehouseStorage:
                     project_name VARCHAR,
                     raw_extra VARCHAR NOT NULL,
                     source_file_hash VARCHAR NOT NULL,
+                    source_file_name VARCHAR NOT NULL,
                     source_row_number BIGINT NOT NULL,
                     source_id VARCHAR NOT NULL,
                     import_run_id VARCHAR NOT NULL,
@@ -152,17 +297,38 @@ class WarehouseStorage:
                 """
             )
             conn.execute(
+                "ALTER TABLE transaction_properties "
+                "ADD COLUMN IF NOT EXISTS source_file_name VARCHAR"
+            )
+            conn.execute(
+                "UPDATE transaction_properties SET source_file_name = '' "
+                "WHERE source_file_name IS NULL"
+            )
+            conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS review_event_inconsistent (
                     import_run_id VARCHAR NOT NULL,
                     source_id VARCHAR NOT NULL,
                     source_transaction_id VARCHAR NOT NULL,
                     event_key VARCHAR NOT NULL,
+                    inconsistency_type VARCHAR NOT NULL,
                     transaction_type_raw VARCHAR NOT NULL,
                     procedure_type_raw VARCHAR,
-                    transaction_datetime TIMESTAMP NOT NULL,
+                    transaction_date DATE NOT NULL,
                     row_fingerprint VARCHAR NOT NULL,
                     occurrence_index BIGINT NOT NULL
+                );
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS review_linked_cross_group_events (
+                    import_run_id VARCHAR NOT NULL,
+                    source_id VARCHAR NOT NULL,
+                    source_transaction_id VARCHAR NOT NULL,
+                    procedure_type_raw VARCHAR NOT NULL,
+                    sales_event_key VARCHAR NOT NULL,
+                    mortgage_event_key VARCHAR NOT NULL
                 );
                 """
             )
@@ -296,7 +462,7 @@ class WarehouseStorage:
         self,
         run: ImportRun,
         props_df: pd.DataFrame,
-        inconsistent_mask: Any,
+        procedure_mapping_approved: bool,
     ) -> dict[str, Any]:
         """Load vectorised batch into DuckDB, update events & review tables, write Parquet."""
         parquet_path: str | None = None
@@ -438,7 +604,10 @@ class WarehouseStorage:
 
                 # 4. Insert new property records
                 if new_props_count > 0:
-                    conn.execute("INSERT INTO transaction_properties SELECT * FROM new_props_stage")
+                    conn.execute(
+                        "INSERT INTO transaction_properties BY NAME "
+                        "SELECT * FROM new_props_stage"
+                    )
 
                     # Extreme area ratios review table
                     conn.execute(
@@ -453,26 +622,81 @@ class WarehouseStorage:
                         """
                     )
 
-                # 5. Flag event_inconsistent rows (never merge or drop)
-                inconsistent_df = props_df.loc[
-                    inconsistent_mask,
-                    [
-                        "import_run_id",
-                        "source_id",
-                        "source_transaction_id",
-                        "event_key",
-                        "transaction_type_raw",
-                        "procedure_type_raw",
-                        "transaction_datetime",
-                        "row_fingerprint",
-                        "occurrence_index",
-                    ],
-                ]
-                if not inconsistent_df.empty:
-                    conn.register("inconsistent_stage", inconsistent_df)
-                    conn.execute(
-                        "INSERT INTO review_event_inconsistent SELECT * FROM inconsistent_stage"
+                # 5. Reclassify source-wide event inconsistencies and linked lease-to-own pairs.
+                conn.execute(
+                    "DELETE FROM review_event_inconsistent WHERE source_id = ?",
+                    [run.source_id],
+                )
+                conn.execute(
+                    """
+                    INSERT INTO review_event_inconsistent
+                    WITH candidate_events AS (
+                        SELECT
+                            *,
+                            COUNT(DISTINCT transaction_date) OVER (
+                                PARTITION BY source_id, source_transaction_id,
+                                    transaction_type_raw, COALESCE(procedure_type_raw, '')
+                            ) AS event_date_count,
+                            COUNT(DISTINCT COALESCE(procedure_type_raw, '')) OVER (
+                                PARTITION BY source_id, source_transaction_id,
+                                    transaction_type_raw
+                            ) AS candidate_procedure_count
+                        FROM transaction_properties
+                        WHERE source_id = ?
                     )
+                    SELECT
+                        ?, source_id, source_transaction_id, event_key,
+                        CASE
+                            WHEN event_date_count > 1 AND candidate_procedure_count > 1
+                                THEN 'date_and_procedure_disagreement'
+                            WHEN event_date_count > 1 THEN 'date_disagreement_within_event'
+                            ELSE 'procedure_disagreement_at_candidate_event_level'
+                        END,
+                        transaction_type_raw, procedure_type_raw, transaction_date,
+                        row_fingerprint, occurrence_index
+                    FROM candidate_events
+                    WHERE event_date_count > 1 OR candidate_procedure_count > 1
+                    """,
+                    [run.source_id, run.run_id],
+                )
+
+                conn.execute(
+                    "DELETE FROM review_linked_cross_group_events WHERE source_id = ?",
+                    [run.source_id],
+                )
+                conn.execute(
+                    """
+                    INSERT INTO review_linked_cross_group_events
+                    SELECT
+                        ?, source_id, source_transaction_id, procedure_type_raw,
+                        MIN(CASE WHEN transaction_type_raw = 'Sales' THEN event_key END),
+                        MIN(CASE WHEN transaction_type_raw = 'Mortgage' THEN event_key END)
+                    FROM transaction_properties
+                    WHERE source_id = ?
+                      AND lower(COALESCE(procedure_type_raw, '')) LIKE '%lease to own%'
+                    GROUP BY source_id, source_transaction_id, procedure_type_raw
+                    HAVING COUNT(DISTINCT CASE
+                        WHEN transaction_type_raw IN ('Sales', 'Mortgage')
+                        THEN transaction_type_raw
+                    END) = 2
+                    """,
+                    [run.run_id, run.source_id],
+                )
+                inconsistent_count_row = conn.execute(
+                    "SELECT COUNT(*) FROM review_event_inconsistent WHERE import_run_id = ?",
+                    [run.run_id],
+                ).fetchone()
+                event_inconsistent_count = (
+                    int(inconsistent_count_row[0]) if inconsistent_count_row else 0
+                )
+                linked_count_row = conn.execute(
+                    "SELECT COUNT(*) FROM review_linked_cross_group_events "
+                    "WHERE import_run_id = ?",
+                    [run.run_id],
+                ).fetchone()
+                linked_cross_group_events_count = (
+                    int(linked_count_row[0]) if linked_count_row else 0
+                )
 
                 # 6. Rebuild transaction_events for this source_id from transaction_properties
                 events_before_res = conn.execute(
@@ -499,19 +723,20 @@ class WarehouseStorage:
                         COUNT(*) AS property_record_count,
                         (COUNT(*) > 1) AS multi_property_event,
                         CASE
-                            WHEN COUNT(*) = 1 THEN MIN(transaction_value_aed)
+                            WHEN COUNT(*) = 1 AND ? THEN MIN(transaction_value_aed)
                             ELSE NULL
                         END AS event_value_aed,
                         CASE
-                            WHEN COUNT(*) = 1 THEN 'single_property'
-                            ELSE 'unknown_multi_property'
+                            WHEN COUNT(*) > 1 THEN 'unknown_multi_property'
+                            WHEN NOT ? THEN 'procedure_mapping_unapproved'
+                            ELSE 'single_property'
                         END AS event_value_status,
                         BOOL_OR(is_synthetic) AS is_synthetic
                     FROM transaction_properties
                     WHERE source_id = ?
                     GROUP BY source_id, event_key
                     """,
-                    [run.source_id],
+                    [procedure_mapping_approved, procedure_mapping_approved, run.source_id],
                 )
                 events_after_res = conn.execute(
                     "SELECT COUNT(*) FROM transaction_events WHERE source_id = ?",
@@ -581,6 +806,8 @@ class WarehouseStorage:
             "possible_revisions_count": possible_revisions_count,
             "coverage_diff_absent_count": cov_absent_count,
             "coverage_diff_new_count": cov_new_count,
+            "event_inconsistent_count": event_inconsistent_count,
+            "linked_cross_group_events_count": linked_cross_group_events_count,
             "parquet_path": parquet_path,
         }
 
@@ -605,10 +832,15 @@ class WarehouseStorage:
         self,
         property_type: str,
         include_synthetic: bool = False,
+        procedure_mapping_approved: bool = False,
     ) -> list[dict[str, Any]]:
         """Query AED/sqft enforcing sales-only and explicit property_type filter."""
         if not property_type or not property_type.strip():
             raise ValueError("Explicit property_type filter is required for AED/sqft queries.")
+        if not procedure_mapping_approved:
+            raise ValueError(
+                "AED/sqft query blocked: procedure mapping status is not explicitly APPROVED."
+            )
 
         syn_clause = "" if include_synthetic else "AND is_synthetic = FALSE"
         with self._connect() as conn:
@@ -639,6 +871,13 @@ class WarehouseStorage:
         """Return warehouse summary counts across both levels and all review tables."""
         with self._connect() as conn:
             runs = conn.execute("SELECT COUNT(*) FROM import_runs").fetchone()
+            source_rows = conn.execute(
+                """
+                SELECT COALESCE(SUM(row_count_accepted), 0)
+                FROM import_runs
+                WHERE status = 'completed'
+                """
+            ).fetchone()
             props = conn.execute(
                 """
                 SELECT
@@ -657,17 +896,22 @@ class WarehouseStorage:
                 """
             ).fetchone()
             r_inc = conn.execute("SELECT COUNT(*) FROM review_event_inconsistent").fetchone()
+            r_linked = conn.execute(
+                "SELECT COUNT(*) FROM review_linked_cross_group_events"
+            ).fetchone()
             r_rev = conn.execute("SELECT COUNT(*) FROM review_possible_revisions").fetchone()
             r_ext = conn.execute("SELECT COUNT(*) FROM review_extreme_area_ratios").fetchone()
             r_cov = conn.execute("SELECT COUNT(*) FROM review_coverage_diff").fetchone()
 
         return {
             "import_runs": int(runs[0]) if runs else 0,
+            "source_rows": int(source_rows[0]) if source_rows else 0,
             "transaction_events": int(events[0]) if events else 0,
             "multi_property_events": int(events[1]) if events else 0,
             "transaction_properties": int(props[0]) if props else 0,
             "synthetic_rows": int(props[1]) if props else 0,
             "review_event_inconsistent": int(r_inc[0]) if r_inc else 0,
+            "review_linked_cross_group_events": int(r_linked[0]) if r_linked else 0,
             "review_possible_revisions": int(r_rev[0]) if r_rev else 0,
             "review_extreme_area_ratios": int(r_ext[0]) if r_ext else 0,
             "review_coverage_diff": int(r_cov[0]) if r_cov else 0,
