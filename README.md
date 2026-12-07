@@ -4,12 +4,13 @@ Internal, evidence-backed market research and decision-support workbench for a U
 
 > **Scope & Compliance:** This is **not** a lead-scraping tool. It does not collect, infer, or export owner/investor personal contact data, and does not scrape Bayut, Property Finder, or CAPTCHA-protected portals.
 
-## Milestone 1 Capabilities
+## Milestone 1.2 Capabilities
 - **Source Registry (`config/sources.yaml`)**: Legal/permission gate enforcing source metadata and `personal_data_allowed: false` before ingestion.
-- **YAML-Driven DLD CSV Importer (`config/dld_column_map.yaml`)**: Inspects and prints detected CSV headers before mapping, parses dates to ISO-8601, converts `sqm` to `sqft` (`1 sqm = 10.7639104167 sqft`), and validates positive price/size without guessing unverified off-plan/ready classifications.
-- **PII Quarantine**: Automatically detects and excludes unexpected personal-data columns from the warehouse.
-- **Immutable Raw Archival & Idempotent Versioning**: Archives every imported file unchanged under `data/raw/{source_id}/{YYYY-MM-DD}/`, logs SHA-256 hashes in DuckDB (`import_runs`), skips identical re-imports, and supersedes corrected rows on overlapping re-imports without losing history.
-- **Local Warehouse**: DuckDB (`data/warehouse/market_intel.duckdb`) + immutable Parquet snapshots.
+- **Two-Level Data Model (`transaction_events` + `transaction_properties`)**: Preserves every property-level row without collapsing or dropping multi-property events (such as portfolio mortgages), while separating event-level counts (`sale_events`) from property-level counts (`sale_property_records`).
+- **Fingerprint Idempotency (`row_fingerprint`, `occurrence_index`)**: Hashes all trimmed non-PII source values; preserves identical duplicate rows via `occurrence_index`; skips identical file re-imports; adds only new identities on overlapping imports.
+- **Non-Destructive Review Tables**: Flags `review_event_inconsistent`, `review_possible_revisions`, `review_extreme_area_ratios` (`>5x`), and `review_coverage_diff` without auto-overwriting or deleting rows.
+- **Strict AED/sqft Rules**: `price_per_sqft` is computed **only** for single-property `Sales` where `PROCEDURE_AREA` and `ACTUAL_AREA` agree; mortgages, gifts, multi-property events, and differing/missing areas remain `NULL` with explicit reason codes.
+- **Derived Warehouse Rebuild**: `rh-intel rebuild-warehouse` replays `data/raw/` into a fresh DuckDB/Parquet warehouse.
 
 ## Setup (Windows / PowerShell)
 
@@ -18,7 +19,7 @@ Internal, evidence-backed market research and decision-support workbench for a U
 uv sync
 
 # 2. Verify tests, linter, and type checker
-uv run pytest
+uv run pytest -v
 uv run ruff check src tests
 uv run mypy src
 ```
@@ -35,20 +36,19 @@ uv run rh-intel inspect-csv tests/fixtures/synthetic_dld_transactions.csv
 # Import a DLD Transactions CSV (synthetic or manual official export)
 uv run rh-intel import-dld tests/fixtures/synthetic_dld_transactions.csv --source-id synthetic_test_fixture --synthetic
 
-# Check warehouse status and import manifest
+# Rebuild DuckDB/Parquet from archived files in data/raw/
+uv run rh-intel rebuild-warehouse
+
+# Check warehouse and review-table counts
 uv run rh-intel status
 ```
 
-## Refresh Instructions
-1. Manually download the official DLD Transactions CSV export from [DLD Open Data](https://dubailand.gov.ae/en/open-data/real-estate-data/).
-2. Place the file in `data/samples/` (gitignored).
-3. Run `uv run rh-intel inspect-csv data/samples/<file>.csv` to verify headers against `config/dld_column_map.yaml`.
-4. Run `uv run rh-intel import-dld data/samples/<file>.csv --source-id dld_transactions_manual`.
+## Documentation
+- [Data Dictionary](docs/data_dictionary.md)
+- [Area Field Analysis (`PROCEDURE_AREA` vs `ACTUAL_AREA`)](docs/area_field_analysis.md)
+- [Unverified Procedure Grouping](config/procedure_mapping.yaml)
 
-## Data Dictionary (Placeholder — Milestone 1)
-- `transaction_class`: Preserved as `unknown` until official DLD `Transaction Type` / `Registration Type` definitions are verified against a real export in Milestone 2.
-- `transaction_size_sqm` vs `property_size_sqm`: Stored as separate columns; never silently substituted. `price_per_sqft` uses the explicitly configured `chosen_area_field` in `config/dld_column_map.yaml`.
-
-## Known Limitations (Milestone 1)
-- Built and tested against synthetic fixtures (`is_synthetic = true`) pending a real DLD CSV sample in `data/samples/`.
+## Known Limitations (Milestone 1.2)
+- `event_key` (`TRANSACTION_NUMBER|GROUP_EN|PROCEDURE_EN|INSTANCE_DATE`) and `config/procedure_mapping.yaml` are marked `UNVERIFIED` pending official DLD definitions.
+- Multi-property events carry repeated `TRANS_VALUE` on every row in the 6-month sample; event-level value is set to `NULL` (`unknown_multi_property`) until confirmed.
 - No ADREC, rent, project snapshot, or Streamlit dashboard modules yet (Milestones 2–4).

@@ -1,85 +1,98 @@
-# DLD Transactions CSV Column Mapping
-# Adjust header candidates here when a real DLD export uses different column names.
-# Never guess semantics: transaction_size_sqm and property_size_sqm are kept separate.
+# DLD Transactions CSV Column Mapping (Milestone 1.2)
+# Validated against 6-month DLD Transactions CSV (102,738 rows, 22 columns, 8 Jun - 7 Dec 2026).
 
-schema_version: "1.0"
+schema_version: "1.2"
 encoding: "utf-8-sig"
 delimiter: ","
 
-date_formats:
+datetime_formats:
+  - "%Y-%m-%d %H:%M:%S"
   - "%Y-%m-%d"
+  - "%d-%m-%Y %H:%M:%S"
   - "%d-%m-%Y"
+  - "%d/%m/%Y %H:%M:%S"
   - "%d/%m/%Y"
-  - "%Y/%m/%d"
 
-# Documented rule for price_per_sqft denominator:
-# Must be either "transaction_size_sqm" or "property_size_sqm".
-# Never silently falls back to the other field if null/missing.
-chosen_area_field: "transaction_size_sqm"
+# Candidate event key columns (UNVALIDATED).
+# DLD supplies no stable property-line ID in these 22 columns; row identity is (row_fingerprint, occurrence_index).
+event_key_columns:
+  - "source_transaction_id"
+  - "transaction_type_raw"
+  - "procedure_type_raw"
+  - "transaction_datetime_raw"
+
+# Flag rows where max(procedure_area_sqm, actual_area_sqm) / min(...) exceeds this ratio.
+extreme_area_ratio_threshold: 5.0
+
+# Explicit, reversible classification mappings.
+transaction_class_map:
+  Sales: "sale"
+  Mortgage: "mortgage"
+  Gifts: "gift"
+
+development_status_map:
+  Ready: "ready"
+  Off-Plan: "off_plan"
 
 columns:
   source_transaction_id:
-    - "Transaction Number"
     - "TRANSACTION_NUMBER"
-    - "transaction_number"
-  transaction_date:
-    - "Transaction Date"
+    - "Transaction Number"
+  transaction_datetime:
     - "INSTANCE_DATE"
-    - "transaction_date"
+    - "Transaction Date"
   transaction_type_raw:
+    - "GROUP_EN"
     - "Transaction Type"
-    - "TRANS_GROUP_EN"
-    - "transaction_type"
-  transaction_sub_type_raw:
+  procedure_type_raw:
+    - "PROCEDURE_EN"
     - "Transaction Sub Type"
-    - "PROCEDURE_NAME_EN"
-    - "transaction_sub_type"
-  registration_type_raw:
-    - "Registration Type"
-    - "REG_TYPE_EN"
-    - "registration_type"
+  development_status_raw:
+    - "IS_OFFPLAN_EN"
+  ownership_type_raw:
+    - "IS_FREE_HOLD_EN"
+  usage_raw:
+    - "USAGE_EN"
   area_name:
+    - "AREA_EN"
     - "Area"
-    - "AREA_NAME_EN"
-    - "area_name"
-  project_name:
-    - "Project"
-    - "PROJECT_NAME_EN"
-    - "project_name"
-  master_project_name:
-    - "Master Project"
-    - "MASTER_PROJECT_EN"
-    - "master_project_name"
   property_type_raw:
+    - "PROP_TYPE_EN"
     - "Property Type"
-    - "PROPERTY_TYPE_EN"
-    - "property_type"
   property_sub_type_raw:
+    - "PROP_SB_TYPE_EN"
     - "Property Sub Type"
-    - "PROPERTY_SUB_TYPE_EN"
-    - "property_sub_type"
-  amount_aed:
+  transaction_value_aed:
+    - "TRANS_VALUE"
     - "Amount"
-    - "ACTUAL_WORTH"
-    - "amount_aed"
-  transaction_size_sqm:
-    - "Transaction Size (sq.m)"
-    - "Transaction Size"
+  procedure_area_sqm:
     - "PROCEDURE_AREA"
-    - "transaction_size_sqm"
-  property_size_sqm:
-    - "Property Size (sq.m)"
-    - "Property Size"
+    - "Transaction Size (sq.m)"
+  actual_area_sqm:
     - "ACTUAL_AREA"
-    - "property_size_sqm"
+    - "Property Size (sq.m)"
   rooms_raw:
-    - "Rooms"
     - "ROOMS_EN"
-    - "rooms"
-  nearby_landmarks:
+    - "Rooms"
+  parking_raw:
+    - "PARKING"
+  nearest_metro:
+    - "NEAREST_METRO_EN"
+  nearest_mall:
+    - "NEAREST_MALL_EN"
     - "Nearest Landmark"
+  nearest_landmark:
     - "NEAREST_LANDMARK_EN"
-    - "nearby_landmarks"
+  total_buyer_raw:
+    - "TOTAL_BUYER"
+  total_seller_raw:
+    - "TOTAL_SELLER"
+  master_project_name:
+    - "MASTER_PROJECT_EN"
+    - "Master Project"
+  project_name:
+    - "PROJECT_EN"
+    - "Project"
 
 # Any column matching these case-insensitive substrings is quarantined and excluded from the warehouse.
 pii_column_patterns:

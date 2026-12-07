@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import logging
+import shutil
+import time
 from pathlib import Path
 from typing import Annotated
 
 import typer
 
-from royal_haven_intel.config import get_settings, load_dld_column_map
+from royal_haven_intel.config import DLDColumnMapConfig, get_settings, load_dld_column_map
 from royal_haven_intel.ingest.dld_csv import import_dld_csv, inspect_csv
 from royal_haven_intel.source_registry import SourcePermissionError, SourceRegistry
 from royal_haven_intel.storage import WarehouseStorage
@@ -25,6 +27,45 @@ def _configure_logging() -> None:
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+
+
+def rebuild_warehouse_from_raw(
+    raw_dir: Path,
+    db_path: Path,
+    parquet_dir: Path,
+    registry: SourceRegistry,
+    column_map: DLDColumnMapConfig,
+    include_synthetic: bool = False,
+) -> dict[str, int]:
+    """Replay all archived raw CSVs under raw_dir into a fresh DuckDB/Parquet store."""
+    if db_path.exists():
+        db_path.unlink()
+    if parquet_dir.exists():
+        shutil.rmtree(parquet_dir)
+
+    storage = WarehouseStorage(db_path=db_path, parquet_dir=parquet_dir)
+    if not raw_dir.exists():
+        return {"replayed_files": 0, **storage.get_status()}
+
+    raw_files = sorted(raw_dir.glob("*/*/*.csv"))
+    replayed = 0
+    for raw_file in raw_files:
+        source_id = raw_file.parent.parent.name
+        is_syn = source_id == "synthetic_test_fixture"
+        if is_syn and not include_synthetic:
+            continue
+        import_dld_csv(
+            csv_path=raw_file,
+            source_id=source_id,
+            registry=registry,
+            column_map=column_map,
+            storage=storage,
+            raw_dir=raw_dir,
+            is_synthetic=is_syn,
+        )
+        replayed += 1
+
+    return {"replayed_files": replayed, **storage.get_status()}
 
 
 @app.command("sources")
@@ -61,7 +102,7 @@ def inspect_csv_cmd(
     for canonical, actual in result.mapped_columns.items():
         typer.echo(f"  {canonical} <- {actual}")
     if result.unmapped_headers:
-        typer.echo(f"Unmapped headers: {result.unmapped_headers}")
+        typer.echo(f"Unmapped headers (preserved in raw_extra): {result.unmapped_headers}")
     if result.quarantined_pii_headers:
         typer.echo(f"WARNING - Quarantined PII headers: {result.quarantined_pii_headers}")
 
@@ -83,6 +124,7 @@ def import_dld_cmd(
 ) -> None:
     """Import a DLD Transactions CSV into DuckDB and Parquet with full audit logging."""
     _configure_logging()
+    t0 = time.perf_counter()
     settings = get_settings()
     registry = SourceRegistry.from_yaml(settings.sources_config_path)
     column_map = load_dld_column_map(settings.dld_column_map_path)
@@ -102,17 +144,26 @@ def import_dld_cmd(
         typer.secho(f"Error: {exc}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from exc
 
+    elapsed = time.perf_counter() - t0
     run = summary.run
-    typer.echo(f"Run ID: {run.run_id}")
+    typer.echo(f"Run ID: {run.run_id} ({elapsed:.2f}s)")
     typer.echo(f"Status: {run.status} | Source: {run.source_id} | Synthetic: {synthetic}")
     typer.echo(f"SHA-256: {run.file_hash}")
     typer.echo(f"Raw archive: {run.raw_archive_path}")
-    typer.echo(f"Detected headers: {summary.detected_headers}")
+    if summary.unmapped_headers:
+        typer.echo(f"Unmapped headers (preserved in raw_extra): {summary.unmapped_headers}")
     if summary.quarantined_pii_headers:
         typer.echo(f"Quarantined PII headers: {summary.quarantined_pii_headers}")
     typer.echo(
         f"Counts -> raw: {run.row_count_raw} | accepted: {run.row_count_accepted} | "
-        f"rejected: {run.row_count_rejected} | superseded: {run.superseded_rows}"
+        f"rejected: {run.row_count_rejected} | new_properties: {run.new_property_records} | "
+        f"new_events: {run.new_events}"
+    )
+    typer.echo(
+        f"Review -> extreme_area_ratio: {summary.extreme_area_ratio_count} | "
+        f"event_inconsistent: {summary.event_inconsistent_count} | "
+        f"possible_revisions: {run.possible_revisions_count} | "
+        f"coverage_diff(absent/new): {run.coverage_diff_absent_count}/{run.coverage_diff_new_count}"
     )
     if summary.rejection_reasons:
         typer.echo("Rejection reasons:")
@@ -122,19 +173,57 @@ def import_dld_cmd(
         typer.echo(f"Parquet snapshot: {summary.parquet_path}")
 
 
+@app.command("rebuild-warehouse")
+def rebuild_warehouse_cmd(
+    include_synthetic: Annotated[
+        bool,
+        typer.Option("--include-synthetic", help="Include archived synthetic fixtures."),
+    ] = False,
+) -> None:
+    """Replay all archived files in data/raw/ into a fresh DuckDB/Parquet warehouse."""
+    _configure_logging()
+    t0 = time.perf_counter()
+    settings = get_settings()
+    registry = SourceRegistry.from_yaml(settings.sources_config_path)
+    column_map = load_dld_column_map(settings.dld_column_map_path)
+    stats = rebuild_warehouse_from_raw(
+        raw_dir=settings.raw_dir,
+        db_path=settings.warehouse_path,
+        parquet_dir=settings.parquet_dir,
+        registry=registry,
+        column_map=column_map,
+        include_synthetic=include_synthetic,
+    )
+    elapsed = time.perf_counter() - t0
+    typer.echo(f"Warehouse rebuilt in {elapsed:.2f}s from {stats['replayed_files']} raw file(s).")
+    typer.echo(
+        f"  transaction_events:        {stats['transaction_events']} "
+        f"(multi_property: {stats['multi_property_events']})\n"
+        f"  transaction_properties:    {stats['transaction_properties']}\n"
+        f"  review_event_inconsistent: {stats['review_event_inconsistent']}\n"
+        f"  review_possible_revisions: {stats['review_possible_revisions']}\n"
+        f"  review_extreme_area_ratios:{stats['review_extreme_area_ratios']}\n"
+        f"  review_coverage_diff:      {stats['review_coverage_diff']}"
+    )
+
+
 @app.command("status")
 def status_cmd() -> None:
-    """Show current DuckDB warehouse and import manifest counts."""
+    """Show current DuckDB warehouse and review-table counts."""
     settings = get_settings()
     storage = WarehouseStorage(db_path=settings.warehouse_path, parquet_dir=settings.parquet_dir)
     stats = storage.get_status()
     typer.echo(
         f"Warehouse: {settings.warehouse_path}\n"
-        f"  import_runs:     {stats['import_runs']}\n"
-        f"  total_rows:      {stats['total_rows']}\n"
-        f"  current_rows:    {stats['current_rows']}\n"
-        f"  superseded_rows: {stats['superseded_rows']}\n"
-        f"  synthetic_rows:  {stats['synthetic_rows']}"
+        f"  import_runs:               {stats['import_runs']}\n"
+        f"  transaction_events:        {stats['transaction_events']} "
+        f"(multi_property: {stats['multi_property_events']})\n"
+        f"  transaction_properties:    {stats['transaction_properties']}\n"
+        f"  synthetic_rows:            {stats['synthetic_rows']}\n"
+        f"  review_event_inconsistent: {stats['review_event_inconsistent']}\n"
+        f"  review_possible_revisions: {stats['review_possible_revisions']}\n"
+        f"  review_extreme_area_ratios:{stats['review_extreme_area_ratios']}\n"
+        f"  review_coverage_diff:      {stats['review_coverage_diff']}"
     )
 
 

@@ -1,11 +1,11 @@
-"""Tests for unit conversions and explicit area-field selection."""
+"""Tests for vectorised unit conversions, area agreement, and price_per_sqft rules."""
 
+import pandas as pd
 import pytest
 
 from royal_haven_intel.transform.units import (
     SQM_TO_SQFT,
-    compute_price_per_sqft,
-    select_chosen_area_sqm,
+    evaluate_area_and_price_vectorised,
     sqm_to_sqft,
 )
 
@@ -22,23 +22,38 @@ def test_sqm_to_sqft_rejects_non_positive() -> None:
         sqm_to_sqft(-10.0)
 
 
-def test_select_chosen_area_does_not_silently_substitute() -> None:
-    # When transaction_size_sqm is configured, missing transaction_size_sqm must fail
-    # even when property_size_sqm is present.
-    with pytest.raises(ValueError):
-        select_chosen_area_sqm(
-            transaction_size_sqm=None,
-            property_size_sqm=120.0,
-            chosen_area_field="transaction_size_sqm",
-        )
+def test_vectorised_price_per_sqft_all_reason_codes() -> None:
+    df = evaluate_area_and_price_vectorised(
+        transaction_value_aed=pd.Series(
+            [2_152_782.08334, 1_400_000.0, 3_000_000.0, 4_800_000.0, 1_250_000.0]
+        ),
+        transaction_class=pd.Series(["sale", "mortgage", "sale", "sale", "sale"]),
+        event_property_count=pd.Series([1, 1, 2, 1, 1]),
+        procedure_area_sqm=pd.Series([100.0, 110.5, 80.0, 20.0, float("nan")]),
+        actual_area_sqm=pd.Series([100.0, 110.5, 80.0, 180.0, 68.25]),
+        extreme_ratio_threshold=5.0,
+    )
 
-    assert select_chosen_area_sqm(
-        transaction_size_sqm=None,
-        property_size_sqm=120.0,
-        chosen_area_field="property_size_sqm",
-    ) == 120.0
+    # Row 0: eligible single-property sale with equal areas
+    assert df.loc[0, "area_agreement_flag"] == "equal"
+    assert df.loc[0, "price_per_sqft"] == pytest.approx(2000.0, rel=1e-6)
+    assert pd.isna(df.loc[0, "price_per_sqft_reason"])
 
+    # Row 1: mortgage -> not_a_sale
+    assert pd.isna(df.loc[1, "price_per_sqft"])
+    assert df.loc[1, "price_per_sqft_reason"] == "not_a_sale"
 
-def test_compute_price_per_sqft() -> None:
-    ppsf = compute_price_per_sqft(amount_aed=2_152_782.08334, chosen_area_sqm=100.0)
-    assert ppsf == pytest.approx(2000.0, rel=1e-6)
+    # Row 2: multi-property event -> multi_property_event
+    assert pd.isna(df.loc[2, "price_per_sqft"])
+    assert df.loc[2, "price_per_sqft_reason"] == "multi_property_event"
+
+    # Row 3: area fields differ + extreme ratio
+    assert df.loc[3, "area_agreement_flag"] == "differ"
+    assert df.loc[3, "review_flag"] == "extreme_area_ratio"
+    assert pd.isna(df.loc[3, "price_per_sqft"])
+    assert df.loc[3, "price_per_sqft_reason"] == "area_fields_differ"
+
+    # Row 4: missing area -> missing_area
+    assert df.loc[4, "area_agreement_flag"] == "missing"
+    assert pd.isna(df.loc[4, "price_per_sqft"])
+    assert df.loc[4, "price_per_sqft_reason"] == "missing_area"

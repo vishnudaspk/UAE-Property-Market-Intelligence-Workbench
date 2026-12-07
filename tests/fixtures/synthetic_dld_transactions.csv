@@ -1,7 +1,12 @@
-Transaction Number,Transaction Date,Transaction Type,Transaction Sub Type,Registration Type,Area,Project,Master Project,Property Type,Property Sub Type,Amount,Transaction Size (sq.m),Property Size (sq.m),Rooms,Nearest Landmark
-SYN-2026-0001,2026-01-10,Sales,Sell - Pre registration,Off-Plan,Business Bay,Synthetic Tower A,Business Bay Master,Unit,Flat,2450000,110.50,110.50,2 B/R,Burj Khalifa
-SYN-2026-0002,2026-01-12,Sales,Sell,Ready,Dubai Marina,Synthetic Marina One,Dubai Marina Master,Unit,Flat,3100000,140.00,145.00,2 B/R,Marina Walk
-SYN-2026-0003,2026-01-15,Sales,Sell - Pre registration,Off-Plan,Jumeirah Village Circle,Synthetic Residences,JVC Master,Unit,Flat,1250000,68.25,68.25,1 B/R,Circle Mall
-SYN-2026-0101,2026-01-18,Sales,Sell,Ready,Downtown Dubai,Synthetic Boulevard,Downtown Master,Unit,Flat,4800000,,180.00,3 B/R,Dubai Mall
-SYN-2026-0102,2026-01-20,Sales,Sell,Ready,Palm Jumeirah,Synthetic Crescent,Palm Master,Villa,Villa,-500000,320.00,450.00,4 B/R,Atlantis
-SYN-2026-0004,2026-01-22,Sales,Sell - Pre registration,Off-Plan,Dubai Hills Estate,Synthetic Parkside,Dubai Hills Master,Unit,Flat,2150000,95.00,95.00,2 B/R,Dubai Hills Mall
+TRANSACTION_NUMBER,INSTANCE_DATE,GROUP_EN,PROCEDURE_EN,IS_OFFPLAN_EN,IS_FREE_HOLD_EN,USAGE_EN,AREA_EN,PROP_TYPE_EN,PROP_SB_TYPE_EN,TRANS_VALUE,PROCEDURE_AREA,ACTUAL_AREA,ROOMS_EN,PARKING,NEAREST_METRO_EN,NEAREST_MALL_EN,NEAREST_LANDMARK_EN,TOTAL_BUYER,TOTAL_SELLER,MASTER_PROJECT_EN,PROJECT_EN
+SYN-2026-0001,2026-12-07 10:15:00,Sales,Lease to Own Registration,Off-Plan,Free Hold,,Business Bay,Unit,Flat,2450000,110.50,110.50,2 B/R,P1-48,Business Bay Metro Station,Dubai Mall,Burj Khalifa,0,0,,Synthetic Tower A
+SYN-2026-0001,2026-12-07 10:15:00,Mortgage,Lease to Own Registration,Off-Plan,Free Hold,,Business Bay,Unit,Flat,1400000,110.50,110.50,2 B/R,P1-48,Business Bay Metro Station,Dubai Mall,Burj Khalifa,0,0,,Synthetic Tower A
+SYN-2026-0002,2026-12-07 11:00:00,Sales,Sale,Ready,Free Hold,,Dubai Marina,Unit,Flat,3100000,140.00,140.00,2 B/R,B1-13,DMCC Metro Station,Dubai Marina Mall,Marina Walk,0,0,Dubai Marina Master,Synthetic Marina One
+SYN-2026-0003,2026-12-07 12:00:00,Sales,Sale,Ready,Free Hold,,Downtown Dubai,Unit,Flat,4800000,20.00,180.00,3 B/R,G-32,Burj Khalifa/Dubai Mall Metro,Dubai Mall,Burj Khalifa,0,0,,Synthetic Boulevard
+SYN-2026-0004,2026-12-07 13:00:00,Sales,Sale,Ready,Free Hold,,Jumeirah Village Circle,Unit,Flat,1250000,,68.25,1 B/R,1,,,,0,0,,Synthetic Residences
+SYN-2026-0005,2026-12-07 14:00:00,Sales,Sale,Ready,Free Hold,,Palm Jumeirah,Land,Land,15000000,500.00,500.00,,,,Palm Gateway,,0,0,,
+SYN-2026-0006,2026-12-07 15:00:00,Sales,Sale,Ready,Free Hold,,Dubai Hills Estate,Unit,Flat,-500000,95.00,95.00,2 B/R,1,,,Dubai Hills Mall,0,0,,Synthetic Parkside
+SYN-MULTI-REP,2026-12-07 16:00:00,Sales,Sale,Ready,Free Hold,,Arjan,Unit,Flat,3000000,80.00,80.00,1 B/R,1,,,,0,0,,Synthetic Arjan
+SYN-MULTI-REP,2026-12-07 16:00:00,Sales,Sale,Ready,Free Hold,,Arjan,Unit,Flat,3000000,80.00,80.00,1 B/R,1,,,,0,0,,Synthetic Arjan
+SYN-MULTI-VAR,2026-12-07 16:30:00,Sales,Sale,Ready,Free Hold,,Arjan,Unit,Flat,1500000,75.00,75.00,1 B/R,B1-1,,,,0,0,,Synthetic Arjan
+SYN-MULTI-VAR,2026-12-07 16:30:00,Sales,Sale,Ready,Free Hold,,Arjan,Unit,Flat,1800000,90.00,90.00,2 B/R,B1-2,,,,0,0,,Synthetic Arjan

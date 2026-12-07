@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 import yaml
 from pydantic import BaseModel, Field
@@ -53,8 +53,11 @@ class DLDColumnMapConfig(BaseModel):
     schema_version: str
     encoding: str = "utf-8-sig"
     delimiter: str = ","
-    date_formats: list[str] = Field(min_length=1)
-    chosen_area_field: Literal["transaction_size_sqm", "property_size_sqm"]
+    datetime_formats: list[str] = Field(min_length=1)
+    event_key_columns: list[str] = Field(min_length=1)
+    extreme_area_ratio_threshold: float = Field(default=5.0, gt=1.0)
+    transaction_class_map: dict[str, str] = Field(default_factory=dict)
+    development_status_map: dict[str, str] = Field(default_factory=dict)
     columns: dict[str, list[str]]
     pii_column_patterns: list[str] = Field(default_factory=list)
 

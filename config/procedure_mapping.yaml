@@ -1,0 +1,55 @@
+# STATUS: UNVERIFIED — DO NOT USE IN ANY METRIC YET
+# Proposed grouping of the 36 PROCEDURE_EN values observed in the 6-month DLD sample (n=102,738).
+# Unknown or unmapped procedures must remain "unknown".
+
+status: "UNVERIFIED"
+default_group: "unknown"
+
+procedure_groups:
+  # Primary / off-plan / developer sales (UNVERIFIED)
+  "Sell - Pre registration": "sale_pre_registration"
+  "Development Registration Pre-Registration": "sale_pre_registration"
+  "Sell Development - Pre Registration": "sale_pre_registration"
+  "Development Registration": "sale_development"
+  "Sell Development": "sale_development"
+  "Delayed Sell Development": "sale_development"
+  "Delayed Development": "sale_development"
+
+  # Ready / standard / payment-plan sales (UNVERIFIED)
+  "Sale": "sale_standard"
+  "Delayed Sell": "sale_delayed"
+  "Sale On Payment Plan": "sale_payment_plan"
+  "Adding Land By Sell": "sale_land_addition"
+
+  # Lease-to-own (appears under BOTH Sales and Mortgage in DLD; UNVERIFIED)
+  "Lease to Own Registration": "lease_to_own"
+  "Delayed Sell Lease to Own Registration": "lease_to_own"
+  "Lease to Own Registration Pre-Registration": "lease_to_own"
+  "Lease to Own on Development Registration": "lease_to_own"
+  "Lease to Own Modify": "lease_to_own"
+
+  # Mortgages & lease finance (UNVERIFIED)
+  "Mortgage Registration": "mortgage_standard"
+  "Mortgage Pre-Registration": "mortgage_pre_registration"
+  "Delayed Mortgage": "mortgage_delayed"
+  "Modify Mortgage": "mortgage_modification"
+  "Modify Delayed Mortgage": "mortgage_modification"
+  "Mortgage Transfer": "mortgage_transfer"
+  "Development Mortgage": "mortgage_development"
+  "Modify Development Mortgage": "mortgage_development"
+  "Lease Finance Registration": "lease_finance"
+  "Lease Finance Modification": "lease_finance"
+
+  # Portfolio mortgages (multi-property events sharing one TRANSACTION_NUMBER; UNVERIFIED)
+  "Portfolio Mortgage Registration": "portfolio_mortgage"
+  "Portfolio Mortgage Modification": "portfolio_mortgage"
+  "Portfolio Mortgage Registration Pre-Registration": "portfolio_mortgage"
+  "Portfolio Mortgage Modification Pre-Registration": "portfolio_mortgage"
+  "Portfolio Mortgage Development Registration": "portfolio_mortgage"
+  "Delayed Portfolio Mortgage": "portfolio_mortgage"
+
+  # Grants / Gifts (UNVERIFIED)
+  "Grant": "grant"
+  "Grant Pre-Registration": "grant"
+  "Grant on Delayed Sell": "grant"
+  "Grant Development": "grant"

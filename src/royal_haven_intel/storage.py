@@ -1,4 +1,4 @@
-"""Immutable raw-file archival, SHA-256 manifest, and DuckDB + Parquet storage."""
+"""Two-level DuckDB/Parquet warehouse, idempotency, review tables, and rebuild."""
 
 from __future__ import annotations
 
@@ -10,10 +10,9 @@ from typing import Any
 
 import duckdb
 import pandas as pd
-import pyarrow as pa
 import pyarrow.parquet as pq
 
-from royal_haven_intel.models import ImportRun, TransactionRow
+from royal_haven_intel.models import ImportRun
 
 
 def compute_sha256(path: Path) -> str:
@@ -48,7 +47,7 @@ def archive_raw_file(
 
 
 class WarehouseStorage:
-    """Local DuckDB warehouse and Parquet snapshot manager."""
+    """Local DuckDB warehouse and Parquet snapshot manager (Milestone 1.2)."""
 
     def __init__(self, db_path: Path, parquet_dir: Path) -> None:
         self.db_path = db_path
@@ -76,7 +75,11 @@ class WarehouseStorage:
                     row_count_raw INTEGER NOT NULL,
                     row_count_accepted INTEGER NOT NULL,
                     row_count_rejected INTEGER NOT NULL,
-                    superseded_rows INTEGER NOT NULL,
+                    new_property_records INTEGER NOT NULL,
+                    new_events INTEGER NOT NULL,
+                    possible_revisions_count INTEGER NOT NULL,
+                    coverage_diff_absent_count INTEGER NOT NULL,
+                    coverage_diff_new_count INTEGER NOT NULL,
                     schema_version VARCHAR NOT NULL,
                     status VARCHAR NOT NULL,
                     notes VARCHAR
@@ -85,32 +88,129 @@ class WarehouseStorage:
             )
             conn.execute(
                 """
-                CREATE TABLE IF NOT EXISTS transactions (
+                CREATE TABLE IF NOT EXISTS transaction_properties (
+                    row_fingerprint VARCHAR NOT NULL,
+                    occurrence_index BIGINT NOT NULL,
+                    event_key VARCHAR NOT NULL,
                     source_transaction_id VARCHAR NOT NULL,
+                    transaction_datetime TIMESTAMP NOT NULL,
                     transaction_date DATE NOT NULL,
                     transaction_type_raw VARCHAR NOT NULL,
-                    transaction_sub_type_raw VARCHAR,
-                    registration_type_raw VARCHAR,
                     transaction_class VARCHAR NOT NULL,
+                    procedure_type_raw VARCHAR,
+                    development_status_raw VARCHAR,
+                    development_status VARCHAR NOT NULL,
+                    ownership_type_raw VARCHAR,
+                    usage_raw VARCHAR,
                     area_name VARCHAR NOT NULL,
-                    project_name VARCHAR,
-                    master_project_name VARCHAR,
                     property_type_raw VARCHAR NOT NULL,
                     property_sub_type_raw VARCHAR,
-                    amount_aed DOUBLE NOT NULL,
-                    transaction_size_sqm DOUBLE,
-                    property_size_sqm DOUBLE,
-                    chosen_area_sqm DOUBLE NOT NULL,
-                    chosen_area_sqft DOUBLE NOT NULL,
-                    price_per_sqft DOUBLE NOT NULL,
+                    transaction_value_aed DOUBLE NOT NULL,
+                    procedure_area_sqm DOUBLE,
+                    actual_area_sqm DOUBLE,
+                    area_agreement_flag VARCHAR NOT NULL,
+                    area_ratio DOUBLE,
+                    review_flag VARCHAR,
+                    price_per_sqft DOUBLE,
+                    price_per_sqft_reason VARCHAR,
                     rooms_raw VARCHAR,
-                    nearby_landmarks VARCHAR,
+                    parking_raw VARCHAR,
+                    nearest_metro VARCHAR,
+                    nearest_mall VARCHAR,
+                    nearest_landmark VARCHAR,
+                    total_buyer_raw VARCHAR,
+                    total_seller_raw VARCHAR,
+                    master_project_name VARCHAR,
+                    project_name VARCHAR,
+                    raw_extra VARCHAR NOT NULL,
+                    source_file_hash VARCHAR NOT NULL,
+                    source_row_number BIGINT NOT NULL,
                     source_id VARCHAR NOT NULL,
                     import_run_id VARCHAR NOT NULL,
                     extracted_at_utc TIMESTAMP WITH TIME ZONE NOT NULL,
-                    is_synthetic BOOLEAN NOT NULL,
-                    is_current BOOLEAN NOT NULL,
-                    superseded_by_run_id VARCHAR
+                    is_synthetic BOOLEAN NOT NULL
+                );
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS transaction_events (
+                    source_id VARCHAR NOT NULL,
+                    event_key VARCHAR NOT NULL,
+                    source_transaction_id VARCHAR NOT NULL,
+                    transaction_type_raw VARCHAR NOT NULL,
+                    transaction_class VARCHAR NOT NULL,
+                    procedure_type_raw VARCHAR,
+                    transaction_datetime TIMESTAMP NOT NULL,
+                    transaction_date DATE NOT NULL,
+                    property_record_count BIGINT NOT NULL,
+                    multi_property_event BOOLEAN NOT NULL,
+                    event_value_aed DOUBLE,
+                    event_value_status VARCHAR NOT NULL,
+                    is_synthetic BOOLEAN NOT NULL
+                );
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS review_event_inconsistent (
+                    import_run_id VARCHAR NOT NULL,
+                    source_id VARCHAR NOT NULL,
+                    source_transaction_id VARCHAR NOT NULL,
+                    event_key VARCHAR NOT NULL,
+                    transaction_type_raw VARCHAR NOT NULL,
+                    procedure_type_raw VARCHAR,
+                    transaction_datetime TIMESTAMP NOT NULL,
+                    row_fingerprint VARCHAR NOT NULL,
+                    occurrence_index BIGINT NOT NULL
+                );
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS review_possible_revisions (
+                    import_run_id VARCHAR NOT NULL,
+                    source_id VARCHAR NOT NULL,
+                    source_transaction_id VARCHAR NOT NULL,
+                    transaction_type_raw VARCHAR NOT NULL,
+                    procedure_type_raw VARCHAR,
+                    area_name VARCHAR NOT NULL,
+                    property_type_raw VARCHAR NOT NULL,
+                    existing_row_fingerprint VARCHAR NOT NULL,
+                    incoming_row_fingerprint VARCHAR NOT NULL,
+                    existing_value_aed DOUBLE NOT NULL,
+                    incoming_value_aed DOUBLE NOT NULL,
+                    existing_procedure_area_sqm DOUBLE,
+                    incoming_procedure_area_sqm DOUBLE,
+                    existing_actual_area_sqm DOUBLE,
+                    incoming_actual_area_sqm DOUBLE
+                );
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS review_extreme_area_ratios (
+                    import_run_id VARCHAR NOT NULL,
+                    source_id VARCHAR NOT NULL,
+                    row_fingerprint VARCHAR NOT NULL,
+                    occurrence_index BIGINT NOT NULL,
+                    source_transaction_id VARCHAR NOT NULL,
+                    transaction_type_raw VARCHAR NOT NULL,
+                    procedure_area_sqm DOUBLE,
+                    actual_area_sqm DOUBLE,
+                    area_ratio DOUBLE
+                );
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS review_coverage_diff (
+                    import_run_id VARCHAR NOT NULL,
+                    source_id VARCHAR NOT NULL,
+                    diff_type VARCHAR NOT NULL,
+                    row_fingerprint VARCHAR NOT NULL,
+                    occurrence_index BIGINT NOT NULL,
+                    transaction_date DATE NOT NULL
                 );
                 """
             )
@@ -124,7 +224,9 @@ class WarehouseStorage:
                     run_id, source_id, file_name, file_hash, raw_archive_path,
                     imported_at_utc, coverage_start, coverage_end,
                     row_count_raw, row_count_accepted, row_count_rejected,
-                    superseded_rows, schema_version, status, notes
+                    new_property_records, new_events, possible_revisions_count,
+                    coverage_diff_absent_count, coverage_diff_new_count,
+                    schema_version, status, notes
                 FROM import_runs
                 WHERE source_id = ? AND file_hash = ? AND status = 'completed'
                 ORDER BY imported_at_utc DESC
@@ -148,18 +250,24 @@ class WarehouseStorage:
             row_count_raw=row[8],
             row_count_accepted=row[9],
             row_count_rejected=row[10],
-            superseded_rows=row[11],
-            schema_version=row[12],
-            status=row[13],
-            notes=row[14] or "",
+            new_property_records=row[11],
+            new_events=row[12],
+            possible_revisions_count=row[13],
+            coverage_diff_absent_count=row[14],
+            coverage_diff_new_count=row[15],
+            schema_version=row[16],
+            status=row[17],
+            notes=row[18] or "",
         )
 
     def record_skipped_run(self, run: ImportRun) -> None:
-        """Log a skipped duplicate import attempt in import_runs."""
+        """Log a skipped or empty import attempt in import_runs."""
         with self._connect() as conn:
             conn.execute(
                 """
-                INSERT INTO import_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO import_runs VALUES (
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                )
                 """,
                 [
                     run.run_id,
@@ -173,7 +281,11 @@ class WarehouseStorage:
                     run.row_count_raw,
                     run.row_count_accepted,
                     run.row_count_rejected,
-                    run.superseded_rows,
+                    run.new_property_records,
+                    run.new_events,
+                    run.possible_revisions_count,
+                    run.coverage_diff_absent_count,
+                    run.coverage_diff_new_count,
                     run.schema_version,
                     run.status,
                     run.notes,
@@ -183,60 +295,258 @@ class WarehouseStorage:
     def write_import_batch(
         self,
         run: ImportRun,
-        rows: list[TransactionRow],
-    ) -> tuple[int, str | None]:
-        """Supersede overlapping current rows, insert new rows, and write Parquet snapshot."""
-        superseded_count = 0
+        props_df: pd.DataFrame,
+        inconsistent_mask: Any,
+    ) -> dict[str, Any]:
+        """Load vectorised batch into DuckDB, update events & review tables, write Parquet."""
         parquet_path: str | None = None
 
         with self._connect() as conn:
             conn.execute("BEGIN TRANSACTION")
             try:
-                if rows:
-                    tx_ids = list({r.source_transaction_id for r in rows})
-                    id_df = pd.DataFrame({"source_transaction_id": tx_ids})
-                    conn.register("incoming_ids", id_df)
+                conn.register("incoming_props", props_df)
 
-                    count_res = conn.execute(
+                # 1. Check whether prior records exist in this date range (coverage_diff)
+                prior_in_range = conn.execute(
+                    """
+                    SELECT COUNT(*)
+                    FROM transaction_properties
+                    WHERE source_id = ?
+                      AND transaction_date BETWEEN ? AND ?
+                    """,
+                    [run.source_id, run.coverage_start, run.coverage_end],
+                ).fetchone()
+                has_prior_overlap = (prior_in_range is not None) and (int(prior_in_range[0]) > 0)
+
+                cov_absent_count = 0
+                cov_new_count = 0
+                if has_prior_overlap:
+                    # Absent from new file (were in warehouse in date range, missing in incoming)
+                    conn.execute(
                         """
-                        SELECT COUNT(*)
-                        FROM transactions t
-                        INNER JOIN incoming_ids i
-                            ON t.source_transaction_id = i.source_transaction_id
-                        WHERE t.source_id = ? AND t.is_current = TRUE
+                        INSERT INTO review_coverage_diff
+                        SELECT
+                            ?, ?, 'absent_from_new_file',
+                            tp.row_fingerprint, tp.occurrence_index, tp.transaction_date
+                        FROM transaction_properties tp
+                        LEFT JOIN incoming_props inc
+                          ON tp.row_fingerprint = inc.row_fingerprint
+                         AND tp.occurrence_index = inc.occurrence_index
+                        WHERE tp.source_id = ?
+                          AND tp.transaction_date BETWEEN ? AND ?
+                          AND inc.row_fingerprint IS NULL
                         """,
-                        [run.source_id],
+                        [
+                            run.run_id,
+                            run.source_id,
+                            run.source_id,
+                            run.coverage_start,
+                            run.coverage_end,
+                        ],
+                    )
+                    cov_absent_res = conn.execute(
+                        "SELECT COUNT(*) FROM review_coverage_diff "
+                        "WHERE import_run_id = ? AND diff_type = 'absent_from_new_file'",
+                        [run.run_id],
                     ).fetchone()
-                    superseded_count = int(count_res[0]) if count_res is not None else 0
+                    cov_absent_count = int(cov_absent_res[0]) if cov_absent_res else 0
 
-                    if superseded_count > 0:
-                        conn.execute(
-                            """
-                            UPDATE transactions
-                            SET is_current = FALSE, superseded_by_run_id = ?
-                            WHERE source_id = ?
-                              AND is_current = TRUE
-                              AND source_transaction_id IN (
-                                  SELECT source_transaction_id FROM incoming_ids
-                              )
-                            """,
-                            [run.run_id, run.source_id],
-                        )
+                    # New in overlapping range (in incoming, not in warehouse)
+                    conn.execute(
+                        """
+                        INSERT INTO review_coverage_diff
+                        SELECT
+                            ?, ?, 'new_in_overlapping_range',
+                            inc.row_fingerprint, inc.occurrence_index, inc.transaction_date
+                        FROM incoming_props inc
+                        LEFT JOIN transaction_properties tp
+                          ON tp.source_id = ?
+                         AND tp.row_fingerprint = inc.row_fingerprint
+                         AND tp.occurrence_index = inc.occurrence_index
+                        WHERE tp.row_fingerprint IS NULL
+                        """,
+                        [run.run_id, run.source_id, run.source_id],
+                    )
+                    cov_new_res = conn.execute(
+                        "SELECT COUNT(*) FROM review_coverage_diff "
+                        "WHERE import_run_id = ? AND diff_type = 'new_in_overlapping_range'",
+                        [run.run_id],
+                    ).fetchone()
+                    cov_new_count = int(cov_new_res[0]) if cov_new_res else 0
 
-                    records_df = pd.DataFrame([r.model_dump() for r in rows])
-                    conn.register("incoming_rows", records_df)
-                    conn.execute("INSERT INTO transactions SELECT * FROM incoming_rows")
-
-                    run_parquet_dir = self.parquet_dir / run.source_id
-                    run_parquet_dir.mkdir(parents=True, exist_ok=True)
-                    out_file = run_parquet_dir / f"{run.run_id}.parquet"
-                    table = pa.Table.from_pandas(records_df, preserve_index=False)
-                    pq.write_table(table, out_file)
-                    parquet_path = str(out_file)
-
+                # 2. Identify truly new record identities (row_fingerprint, occurrence_index)
                 conn.execute(
                     """
-                    INSERT INTO import_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    CREATE OR REPLACE TEMP TABLE new_props_stage AS
+                    SELECT inc.*
+                    FROM incoming_props inc
+                    LEFT JOIN transaction_properties tp
+                      ON tp.source_id = ?
+                     AND tp.row_fingerprint = inc.row_fingerprint
+                     AND tp.occurrence_index = inc.occurrence_index
+                    WHERE tp.row_fingerprint IS NULL
+                    """,
+                    [run.source_id],
+                )
+                new_props_res = conn.execute("SELECT COUNT(*) FROM new_props_stage").fetchone()
+                new_props_count = int(new_props_res[0]) if new_props_res else 0
+
+                # 3. Flag possible_revisions (do NOT auto-supersede)
+                conn.execute(
+                    """
+                    INSERT INTO review_possible_revisions
+                    SELECT DISTINCT
+                        ?, ?,
+                        inc.source_transaction_id,
+                        inc.transaction_type_raw,
+                        inc.procedure_type_raw,
+                        inc.area_name,
+                        inc.property_type_raw,
+                        tp.row_fingerprint,
+                        inc.row_fingerprint,
+                        tp.transaction_value_aed,
+                        inc.transaction_value_aed,
+                        tp.procedure_area_sqm,
+                        inc.procedure_area_sqm,
+                        tp.actual_area_sqm,
+                        inc.actual_area_sqm
+                    FROM new_props_stage inc
+                    INNER JOIN transaction_properties tp
+                      ON tp.source_id = ?
+                     AND tp.source_transaction_id = inc.source_transaction_id
+                     AND tp.transaction_type_raw = inc.transaction_type_raw
+                     AND COALESCE(tp.procedure_type_raw, '') = COALESCE(inc.procedure_type_raw, '')
+                     AND tp.area_name = inc.area_name
+                     AND tp.property_type_raw = inc.property_type_raw
+                     AND COALESCE(tp.project_name, '') = COALESCE(inc.project_name, '')
+                     AND COALESCE(tp.rooms_raw, '') = COALESCE(inc.rooms_raw, '')
+                    WHERE tp.row_fingerprint != inc.row_fingerprint
+                      AND (
+                        tp.transaction_value_aed != inc.transaction_value_aed
+                        OR COALESCE(tp.procedure_area_sqm, -1)
+                        != COALESCE(inc.procedure_area_sqm, -1)
+                        OR COALESCE(tp.actual_area_sqm, -1) != COALESCE(inc.actual_area_sqm, -1)
+                      )
+                    """,
+                    [run.run_id, run.source_id, run.source_id],
+                )
+                rev_res = conn.execute(
+                    "SELECT COUNT(*) FROM review_possible_revisions WHERE import_run_id = ?",
+                    [run.run_id],
+                ).fetchone()
+                possible_revisions_count = int(rev_res[0]) if rev_res else 0
+
+                # 4. Insert new property records
+                if new_props_count > 0:
+                    conn.execute("INSERT INTO transaction_properties SELECT * FROM new_props_stage")
+
+                    # Extreme area ratios review table
+                    conn.execute(
+                        """
+                        INSERT INTO review_extreme_area_ratios
+                        SELECT
+                            import_run_id, source_id, row_fingerprint, occurrence_index,
+                            source_transaction_id, transaction_type_raw,
+                            procedure_area_sqm, actual_area_sqm, area_ratio
+                        FROM new_props_stage
+                        WHERE review_flag = 'extreme_area_ratio'
+                        """
+                    )
+
+                # 5. Flag event_inconsistent rows (never merge or drop)
+                inconsistent_df = props_df.loc[
+                    inconsistent_mask,
+                    [
+                        "import_run_id",
+                        "source_id",
+                        "source_transaction_id",
+                        "event_key",
+                        "transaction_type_raw",
+                        "procedure_type_raw",
+                        "transaction_datetime",
+                        "row_fingerprint",
+                        "occurrence_index",
+                    ],
+                ]
+                if not inconsistent_df.empty:
+                    conn.register("inconsistent_stage", inconsistent_df)
+                    conn.execute(
+                        "INSERT INTO review_event_inconsistent SELECT * FROM inconsistent_stage"
+                    )
+
+                # 6. Rebuild transaction_events for this source_id from transaction_properties
+                events_before_res = conn.execute(
+                    "SELECT COUNT(*) FROM transaction_events WHERE source_id = ?",
+                    [run.source_id],
+                ).fetchone()
+                events_before = int(events_before_res[0]) if events_before_res else 0
+
+                conn.execute(
+                    "DELETE FROM transaction_events WHERE source_id = ?", [run.source_id]
+                )
+                conn.execute(
+                    """
+                    INSERT INTO transaction_events
+                    SELECT
+                        source_id,
+                        event_key,
+                        MIN(source_transaction_id) AS source_transaction_id,
+                        MIN(transaction_type_raw) AS transaction_type_raw,
+                        MIN(transaction_class) AS transaction_class,
+                        MIN(procedure_type_raw) AS procedure_type_raw,
+                        MIN(transaction_datetime) AS transaction_datetime,
+                        MIN(transaction_date) AS transaction_date,
+                        COUNT(*) AS property_record_count,
+                        (COUNT(*) > 1) AS multi_property_event,
+                        CASE
+                            WHEN COUNT(*) = 1 THEN MIN(transaction_value_aed)
+                            ELSE NULL
+                        END AS event_value_aed,
+                        CASE
+                            WHEN COUNT(*) = 1 THEN 'single_property'
+                            ELSE 'unknown_multi_property'
+                        END AS event_value_status,
+                        BOOL_OR(is_synthetic) AS is_synthetic
+                    FROM transaction_properties
+                    WHERE source_id = ?
+                    GROUP BY source_id, event_key
+                    """,
+                    [run.source_id],
+                )
+                events_after_res = conn.execute(
+                    "SELECT COUNT(*) FROM transaction_events WHERE source_id = ?",
+                    [run.source_id],
+                ).fetchone()
+                events_after = int(events_after_res[0]) if events_after_res else 0
+                new_events_count = max(0, events_after - events_before)
+
+                # 7. Write Parquet snapshots for new properties and current events
+                if new_props_count > 0:
+                    run_parquet_dir = self.parquet_dir / run.source_id
+                    run_parquet_dir.mkdir(parents=True, exist_ok=True)
+                    new_arrow = conn.execute("SELECT * FROM new_props_stage").arrow().read_all()
+                    out_file = run_parquet_dir / f"{run.run_id}_properties.parquet"
+                    pq.write_table(new_arrow, out_file)
+                    parquet_path = str(out_file)
+
+                    events_arrow = (
+                        conn.execute(
+                            "SELECT * FROM transaction_events WHERE source_id = ?", [run.source_id]
+                        )
+                        .arrow()
+                        .read_all()
+                    )
+                    pq.write_table(
+                        events_arrow,
+                        run_parquet_dir / "transaction_events.parquet",
+                    )
+
+                # 8. Log import run
+                conn.execute(
+                    """
+                    INSERT INTO import_runs VALUES (
+                        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                    )
                     """,
                     [
                         run.run_id,
@@ -250,7 +560,11 @@ class WarehouseStorage:
                         run.row_count_raw,
                         run.row_count_accepted,
                         run.row_count_rejected,
-                        superseded_count,
+                        new_props_count,
+                        new_events_count,
+                        possible_revisions_count,
+                        cov_absent_count,
+                        cov_new_count,
                         run.schema_version,
                         run.status,
                         run.notes,
@@ -261,27 +575,100 @@ class WarehouseStorage:
                 conn.execute("ROLLBACK")
                 raise
 
-        return superseded_count, parquet_path
+        return {
+            "new_property_records": new_props_count,
+            "new_events": new_events_count,
+            "possible_revisions_count": possible_revisions_count,
+            "coverage_diff_absent_count": cov_absent_count,
+            "coverage_diff_new_count": cov_new_count,
+            "parquet_path": parquet_path,
+        }
+
+    def get_sales_volume_metrics(self, include_synthetic: bool = False) -> dict[str, int]:
+        """Return separate sale_events and sale_property_records counts (never mixed)."""
+        syn_clause = "" if include_synthetic else "AND is_synthetic = FALSE"
+        with self._connect() as conn:
+            ev = conn.execute(
+                f"SELECT COUNT(*) FROM transaction_events "
+                f"WHERE transaction_class = 'sale' {syn_clause}"
+            ).fetchone()
+            pr = conn.execute(
+                f"SELECT COUNT(*) FROM transaction_properties "
+                f"WHERE transaction_class = 'sale' {syn_clause}"
+            ).fetchone()
+        return {
+            "sale_events": int(ev[0]) if ev else 0,
+            "sale_property_records": int(pr[0]) if pr else 0,
+        }
+
+    def query_sale_price_per_sqft(
+        self,
+        property_type: str,
+        include_synthetic: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Query AED/sqft enforcing sales-only and explicit property_type filter."""
+        if not property_type or not property_type.strip():
+            raise ValueError("Explicit property_type filter is required for AED/sqft queries.")
+
+        syn_clause = "" if include_synthetic else "AND is_synthetic = FALSE"
+        with self._connect() as conn:
+            cursor = conn.execute(
+                f"""
+                SELECT
+                    row_fingerprint,
+                    occurrence_index,
+                    event_key,
+                    area_name,
+                    property_type_raw,
+                    development_status,
+                    transaction_value_aed,
+                    procedure_area_sqm,
+                    price_per_sqft
+                FROM transaction_properties
+                WHERE transaction_class = 'sale'
+                  AND property_type_raw = ?
+                  AND price_per_sqft IS NOT NULL
+                  {syn_clause}
+                """,
+                [property_type],
+            )
+            cols = [desc[0] for desc in cursor.description]
+            return [dict(zip(cols, row, strict=True)) for row in cursor.fetchall()]
 
     def get_status(self) -> dict[str, Any]:
-        """Return warehouse summary counts."""
+        """Return warehouse summary counts across both levels and all review tables."""
         with self._connect() as conn:
-            runs_count = conn.execute("SELECT COUNT(*) FROM import_runs").fetchone()
-            tx_counts = conn.execute(
+            runs = conn.execute("SELECT COUNT(*) FROM import_runs").fetchone()
+            props = conn.execute(
                 """
                 SELECT
-                    COUNT(*) AS total_rows,
-                    COALESCE(SUM(CASE WHEN is_current THEN 1 ELSE 0 END), 0) AS current_rows,
-                    COALESCE(SUM(CASE WHEN NOT is_current THEN 1 ELSE 0 END), 0) AS superseded_rows,
+                    COUNT(*) AS property_records,
                     COALESCE(SUM(CASE WHEN is_synthetic THEN 1 ELSE 0 END), 0) AS synthetic_rows
-                FROM transactions
+                FROM transaction_properties
                 """
             ).fetchone()
+            events = conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS event_count,
+                    COALESCE(SUM(CASE WHEN multi_property_event THEN 1 ELSE 0 END), 0)
+                        AS multi_property_events
+                FROM transaction_events
+                """
+            ).fetchone()
+            r_inc = conn.execute("SELECT COUNT(*) FROM review_event_inconsistent").fetchone()
+            r_rev = conn.execute("SELECT COUNT(*) FROM review_possible_revisions").fetchone()
+            r_ext = conn.execute("SELECT COUNT(*) FROM review_extreme_area_ratios").fetchone()
+            r_cov = conn.execute("SELECT COUNT(*) FROM review_coverage_diff").fetchone()
 
         return {
-            "import_runs": int(runs_count[0]) if runs_count else 0,
-            "total_rows": int(tx_counts[0]) if tx_counts else 0,
-            "current_rows": int(tx_counts[1]) if tx_counts else 0,
-            "superseded_rows": int(tx_counts[2]) if tx_counts else 0,
-            "synthetic_rows": int(tx_counts[3]) if tx_counts else 0,
+            "import_runs": int(runs[0]) if runs else 0,
+            "transaction_events": int(events[0]) if events else 0,
+            "multi_property_events": int(events[1]) if events else 0,
+            "transaction_properties": int(props[0]) if props else 0,
+            "synthetic_rows": int(props[1]) if props else 0,
+            "review_event_inconsistent": int(r_inc[0]) if r_inc else 0,
+            "review_possible_revisions": int(r_rev[0]) if r_rev else 0,
+            "review_extreme_area_ratios": int(r_ext[0]) if r_ext else 0,
+            "review_coverage_diff": int(r_cov[0]) if r_cov else 0,
         }
