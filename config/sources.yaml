@@ -1,0 +1,56 @@
+# Source Registry — Legal/Permission Gate
+# Every source adapter requires a record here before ingestion is permitted.
+# Sources with status != "active" are blocked from ingestion.
+
+sources:
+  - source_id: dld_transactions_manual
+    source_name: Dubai Land Department — Real Estate Transactions (Manual CSV)
+    owner: Dubai Land Department (Government of Dubai)
+    canonical_url: https://dubailand.gov.ae/en/open-data/real-estate-data/
+    access_method: manual_upload
+    terms_reviewed_at: "2026-12-07"
+    permission_reference: Public Open Data portal; human-operated CSV download only (no CAPTCHA bypass)
+    permitted_use: Internal market research, area statistics, and cited buyer comparison briefs
+    refresh_frequency: weekly_manual
+    rate_limit_note: Human-operated manual download; no automated requests
+    personal_data_allowed: false
+    status: active
+
+  - source_id: dld_projects_manual
+    source_name: Dubai Land Department — Projects Register (Manual CSV)
+    owner: Dubai Land Department (Government of Dubai)
+    canonical_url: https://dubailand.gov.ae/en/open-data/real-estate-data/
+    access_method: manual_upload
+    terms_reviewed_at: "2026-12-07"
+    permission_reference: Public Open Data portal; human-operated CSV download only
+    permitted_use: Internal project status tracking and snapshot history
+    refresh_frequency: weekly_manual
+    rate_limit_note: Human-operated manual download; no automated requests
+    personal_data_allowed: false
+    status: blocked_pending_review
+
+  - source_id: adrec_dashboard_manual
+    source_name: Abu Dhabi Real Estate Centre — Market Dashboards (Manual Export)
+    owner: Abu Dhabi Real Estate Centre (ADREC)
+    canonical_url: https://adrec.gov.ae/en/property_and_index
+    access_method: manual_upload
+    terms_reviewed_at: "2026-12-07"
+    permission_reference: Pending Milestone 2 review of manual dashboard export terms
+    permitted_use: Internal market research
+    refresh_frequency: monthly_manual
+    rate_limit_note: Human-operated manual export only
+    personal_data_allowed: false
+    status: blocked_pending_review
+
+  - source_id: synthetic_test_fixture
+    source_name: Synthetic DLD Test Fixture
+    owner: Royal Haven LLC (Internal QA)
+    canonical_url: local://tests/fixtures/
+    access_method: manual_upload
+    terms_reviewed_at: "2026-12-07"
+    permission_reference: Internal synthetic test data (is_synthetic=true)
+    permitted_use: Automated testing and local pipeline verification only (never for client reports)
+    refresh_frequency: on_demand
+    rate_limit_note: N/A (local synthetic fixture)
+    personal_data_allowed: false
+    status: active

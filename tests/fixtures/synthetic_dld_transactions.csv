@@ -1,0 +1,7 @@
+Transaction Number,Transaction Date,Transaction Type,Transaction Sub Type,Registration Type,Area,Project,Master Project,Property Type,Property Sub Type,Amount,Transaction Size (sq.m),Property Size (sq.m),Rooms,Nearest Landmark
+SYN-2026-0001,2026-01-10,Sales,Sell - Pre registration,Off-Plan,Business Bay,Synthetic Tower A,Business Bay Master,Unit,Flat,2450000,110.50,110.50,2 B/R,Burj Khalifa
+SYN-2026-0002,2026-01-12,Sales,Sell,Ready,Dubai Marina,Synthetic Marina One,Dubai Marina Master,Unit,Flat,3100000,140.00,145.00,2 B/R,Marina Walk
+SYN-2026-0003,2026-01-15,Sales,Sell - Pre registration,Off-Plan,Jumeirah Village Circle,Synthetic Residences,JVC Master,Unit,Flat,1250000,68.25,68.25,1 B/R,Circle Mall
+SYN-2026-0101,2026-01-18,Sales,Sell,Ready,Downtown Dubai,Synthetic Boulevard,Downtown Master,Unit,Flat,4800000,,180.00,3 B/R,Dubai Mall
+SYN-2026-0102,2026-01-20,Sales,Sell,Ready,Palm Jumeirah,Synthetic Crescent,Palm Master,Villa,Villa,-500000,320.00,450.00,4 B/R,Atlantis
+SYN-2026-0004,2026-01-22,Sales,Sell - Pre registration,Off-Plan,Dubai Hills Estate,Synthetic Parkside,Dubai Hills Master,Unit,Flat,2150000,95.00,95.00,2 B/R,Dubai Hills Mall
